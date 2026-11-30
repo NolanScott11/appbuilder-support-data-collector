@@ -10,7 +10,9 @@ import (
 
 // ProjectInfo describes the App Builder project whose support data will be uploaded.
 type ProjectInfo struct {
-	Name string `json:"name"`
+	Name              string `json:"name"`
+	AppDefFileName    string `json:"appDefFileName"`
+	ContentFolderName string `json:"contentFolderName"`
 	// Folder is the absolute path of the project folder.
 	Folder string `json:"folder"`
 	// LastModified is the modification time of <name>.appDef, in Unix milliseconds.
@@ -21,17 +23,17 @@ type ProjectInfo struct {
 
 // ProjectService gives the frontend information about the project being uploaded.
 type ProjectService struct {
-	// folder is the project folder passed on the command line, if any.
-	folder string
+	// projectFolder is the project folder passed on the command line, if any.
+	projectFolder string
 }
 
 // GetStartupFolder returns the project folder passed on the command line,
 // or an empty string if none was given.
 func (p *ProjectService) GetStartupFolder() string {
-	return p.folder
+	return p.projectFolder
 }
 
-// GetProjectInfo finds the .appDef file in folder and returns details of the project.
+// GetProjectInfo finds an .appDef file and its matching _data directory in folder.
 func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 	folder, err := filepath.Abs(folder)
 	if err != nil {
@@ -46,8 +48,23 @@ func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 		return ProjectInfo{}, errors.New("no .appDef file found in " + folder)
 	}
 
-	appDef, err := os.Stat(appDefs[0])
+	appDefPath := appDefs[0]
+	appDefFileName := filepath.Base(appDefPath)
+	name := strings.TrimSuffix(appDefFileName, filepath.Ext(appDefFileName))
+	appDef, err := os.Stat(appDefPath)
 	if err != nil {
+		return ProjectInfo{}, err
+	}
+	if !appDef.Mode().IsRegular() {
+		return ProjectInfo{}, errors.New("project definition is not a file: " + appDefPath)
+	}
+
+	contentFolderName := ""
+	contentFolderPath := filepath.Join(folder, name+"_data")
+	contentFolder, err := os.Stat(contentFolderPath)
+	if err == nil && contentFolder.IsDir() {
+		contentFolderName = name + "_data"
+	} else if err != nil && !os.IsNotExist(err) {
 		return ProjectInfo{}, err
 	}
 
@@ -70,9 +87,11 @@ func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 	}
 
 	return ProjectInfo{
-		Name:         strings.TrimSuffix(appDef.Name(), filepath.Ext(appDef.Name())),
-		Folder:       folder,
-		LastModified: appDef.ModTime().UnixMilli(),
-		FolderSize:   size,
+		Name:              name,
+		AppDefFileName:    appDefFileName,
+		ContentFolderName: contentFolderName,
+		Folder:            folder,
+		LastModified:      appDef.ModTime().UnixMilli(),
+		FolderSize:        size,
 	}, nil
 }
