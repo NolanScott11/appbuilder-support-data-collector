@@ -60,7 +60,7 @@ func TestGetProjectInfoDoesNotUseUnrelatedContentFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "test.appDef"), []byte("<app-definition/>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"another_data", "test_project_data", "Test_data"} {
+	for _, name := range []string{"another_data", "test_project_data", "other_data"} {
 		if err := os.Mkdir(filepath.Join(folder, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -75,8 +75,8 @@ func TestGetProjectInfoDoesNotUseUnrelatedContentFolder(t *testing.T) {
 	}
 }
 
-func TestGetProjectInfoUsesProjectFolderName(t *testing.T) {
-	folder := filepath.Join(t.TempDir(), "selected")
+func TestGetProjectInfoUsesAppDefNameWhenFolderNameDiffers(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "selected (backup)")
 	if err := os.Mkdir(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}

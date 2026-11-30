@@ -39,11 +39,8 @@
     class="dy-textarea h-48 w-full font-mono text-sm leading-6"
     readonly
     aria-label={m.upload_progress_aria()}
-  >{`${m.preparing_project({ name: upload.project?.name ?? "" })}
-${upload.project?.appDefFileName ?? ""}
-${m.filename_settings()}
-${m.filename_database()}
-${m.filename_icon()}
-${m.filename_log()}
-`}</textarea>
+  >{[
+    m.preparing_project({ name: upload.project?.name ?? "" }),
+    ...selectedItems.map((item) => (upload.project ? item.fileName(upload.project) : "")),
+  ].join("\n")}</textarea>
 </section>

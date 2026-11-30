@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // ProjectInfo describes the App Builder project whose support data will be uploaded.
@@ -32,29 +33,38 @@ func (p *ProjectService) GetStartupFolder() string {
 	return p.projectFolder
 }
 
-// GetProjectInfo finds <folder-name>.appDef and <folder-name>_data in folder.
+// GetProjectInfo finds an .appDef file and its matching _data directory in folder.
 func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 	folder, err := filepath.Abs(folder)
 	if err != nil {
 		return ProjectInfo{}, err
 	}
 
-	name := filepath.Base(folder)
-	appDefFileName := name + ".appDef"
-	appDefPath := filepath.Join(folder, appDefFileName)
+	appDefs, err := filepath.Glob(filepath.Join(folder, "*.appDef"))
+	if err != nil {
+		return ProjectInfo{}, err
+	}
+	if len(appDefs) == 0 {
+		return ProjectInfo{}, errors.New("no .appDef file found in " + folder)
+	}
+
+	appDefPath := appDefs[0]
+	appDefFileName := filepath.Base(appDefPath)
+	name := strings.TrimSuffix(appDefFileName, filepath.Ext(appDefFileName))
 	appDef, err := os.Stat(appDefPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return ProjectInfo{}, errors.New("no " + appDefFileName + " file found in " + folder)
-		}
 		return ProjectInfo{}, err
 	}
 	if !appDef.Mode().IsRegular() {
 		return ProjectInfo{}, errors.New("project definition is not a file: " + appDefPath)
 	}
 
-	contentFolderName, err := findContentFolderName(folder, name)
-	if err != nil {
+	contentFolderName := ""
+	contentFolderPath := filepath.Join(folder, name+"_data")
+	contentFolder, err := os.Stat(contentFolderPath)
+	if err == nil && contentFolder.IsDir() {
+		contentFolderName = name + "_data"
+	} else if err != nil && !os.IsNotExist(err) {
 		return ProjectInfo{}, err
 	}
 
@@ -84,19 +94,4 @@ func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 		LastModified:      appDef.ModTime().UnixMilli(),
 		FolderSize:        size,
 	}, nil
-}
-
-func findContentFolderName(folder, projectName string) (string, error) {
-	entries, err := os.ReadDir(folder)
-	if err != nil {
-		return "", err
-	}
-
-	expectedName := projectName + "_data"
-	for _, entry := range entries {
-		if entry.IsDir() && entry.Name() == expectedName {
-			return entry.Name(), nil
-		}
-	}
-	return "", nil
 }

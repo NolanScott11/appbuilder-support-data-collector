@@ -51,8 +51,8 @@
                 <span class="dy-badge dy-badge-outline dy-badge-sm">{m.project_data_requested_by_support()}</span>
               {/if}
             </span>
-            {#if item.description(project)}
-              <span class="mt-1 block text-sm text-base-content/70">{item.description(project)}</span>
+            {#if item.description()}
+              <span class="mt-1 block text-sm text-base-content/70">{item.description()}</span>
             {/if}
             {#if fileName !== undefined}
               <code class="mt-2 block break-all text-sm">{fileName}</code>
