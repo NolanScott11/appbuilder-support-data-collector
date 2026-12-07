@@ -9,7 +9,8 @@ import tailwindcss from "@tailwindcss/vite";
 // drift out of sync with it the way a hardcoded string did.
 const goMod = readFileSync(new URL("../go.mod", import.meta.url), "utf-8");
 const wailsVersion = goMod.match(
-  /^require github\.com\/wailsapp\/wails\/v3 (\S+)/m,
+  // Matches both `require github.com/... vX` and an entry inside a `require (...)` block.
+  /^(?:require\s+)?\s*github\.com\/wailsapp\/wails\/v3\s+(\S+)/m,
 )?.[1];
 if (!wailsVersion) {
   throw new Error("Could not find wails/v3 version in go.mod");
