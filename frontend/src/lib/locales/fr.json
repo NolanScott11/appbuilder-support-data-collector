@@ -75,6 +75,8 @@
   "access_unreachable": "Impossible de joindre le système d'assistance. Vérifiez votre connexion Internet et réessayez.",
   "access_denied": "Le système d'assistance n'a pas accordé l'accès pour téléverser. Le téléversement est peut-être déjà terminé, ou le lien est incorrect.",
   "access_invalid_token": "Le système d'assistance a envoyé un accès de téléversement non valide. Veuillez réessayer.",
+  "upload_token_expired": "Votre accès au téléversement a expiré. Obtenez un nouvel accès, puis réessayez le téléversement.",
+  "upload_cancelled": "Téléversement annulé.",
   "upload_location_aria": "Destination de l'envoi",
   "uploading_support_data": "Envoi des données d'assistance",
   "upload_wait": "Veuillez patienter pendant l'envoi des données de votre projet d'application",

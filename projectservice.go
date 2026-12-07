@@ -40,16 +40,22 @@ func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 		return ProjectInfo{}, err
 	}
 
-	appDefs, err := filepath.Glob(filepath.Join(folder, "*.appDef"))
+	entries, err := os.ReadDir(folder)
 	if err != nil {
 		return ProjectInfo{}, err
 	}
-	if len(appDefs) == 0 {
+	appDefFileName := ""
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.EqualFold(filepath.Ext(entry.Name()), ".appDef") {
+			appDefFileName = entry.Name()
+			break
+		}
+	}
+	if appDefFileName == "" {
 		return ProjectInfo{}, errors.New("no .appDef file found in " + folder)
 	}
 
-	appDefPath := appDefs[0]
-	appDefFileName := filepath.Base(appDefPath)
+	appDefPath := filepath.Join(folder, appDefFileName)
 	name := strings.TrimSuffix(appDefFileName, filepath.Ext(appDefFileName))
 	appDef, err := os.Stat(appDefPath)
 	if err != nil {

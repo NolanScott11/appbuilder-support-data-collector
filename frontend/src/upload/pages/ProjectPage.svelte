@@ -10,7 +10,7 @@
   import { formatBytes, formatDateTime } from "../format";
   import { m } from "../../lib/paraglide/messages.js";
 
-  const UPLOAD_URL_PLACEHOLDER = "https://app.scriptoria.io/support/[id]";
+  const UPLOAD_URL_PLACEHOLDER = "https://app.scriptoria.io/support-data/[id]";
   // Trusted static content; do not replace this with user-provided Markdown.
   const disclaimerHtml = $derived(marked.parse(m.disclaimer_markdown()));
 

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,12 +32,15 @@ func writeProject(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// fakeS3 records the PUT requests it receives.
+// fakeS3 records S3 uploads and completion notifications.
 type fakeS3 struct {
-	mu      sync.Mutex
-	paths   []string
-	bodies  [][]byte
-	methods []string
+	mu               sync.Mutex
+	paths            []string
+	bodies           [][]byte
+	methods          []string
+	putStatus        int
+	putErrorCode     string
+	completionStatus int
 }
 
 func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +50,22 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.methods = append(f.methods, r.Method)
 	f.paths = append(f.paths, r.URL.Path)
 	f.bodies = append(f.bodies, body)
-	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodPut && f.putErrorCode != "" {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "<Error><Code>"+f.putErrorCode+"</Code><Message>token expired</Message></Error>")
+		return
+	}
+	status := http.StatusOK
+	if r.Method == http.MethodPost {
+		status = http.StatusNoContent
+		if f.completionStatus != 0 {
+			status = f.completionStatus
+		}
+	} else if f.putStatus != 0 {
+		status = f.putStatus
+	}
+	w.WriteHeader(status)
 }
 
 func zipEntries(t *testing.T, data []byte) map[string]string {
@@ -68,37 +87,151 @@ func zipEntries(t *testing.T, data []byte) map[string]string {
 	return entries
 }
 
+func TestUploadSupportDataCancelledBeforeStart(t *testing.T) {
+	fake := &fakeS3{}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+
+	folder := writeProject(t, map[string]string{
+		"Demo.appDef":              "{}",
+		"Demo_data/books/GEN.usfm": "book content",
+	})
+	service := &UploadService{
+		token: &UploadToken{
+			AccessKeyID:     "ASIAEXAMPLE",
+			SecretAccessKey: "secret",
+			SessionToken:    "session",
+			Expiration:      time.Now().Add(time.Hour),
+			Region:          "us-east-1",
+			URL:             "s3://bucket/folder",
+		},
+		uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := service.uploadSupportData(ctx, folder, []string{"projectConfiguration"}, server.URL)
+	if code := errorCode(err); code != ErrUploadCancelled {
+		t.Fatalf("error code = %q, want %q (error: %v)", code, ErrUploadCancelled, err)
+	}
+	if len(fake.methods) != 0 {
+		t.Errorf("expected no S3 or completion requests, got %v", fake.methods)
+	}
+}
+
+func TestUploadSupportDataCancellationStopsS3Request(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	requests := make(chan string, 16)
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		once.Do(func() { close(started) })
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	defer close(release)
+
+	folder := writeProject(t, map[string]string{
+		"Demo.appDef":              "{}",
+		"Demo_data/books/GEN.usfm": "book content",
+	})
+	service := &UploadService{
+		token: &UploadToken{
+			AccessKeyID:     "ASIAEXAMPLE",
+			SecretAccessKey: "secret",
+			SessionToken:    "session",
+			Expiration:      time.Now().Add(time.Hour),
+			Region:          "us-east-1",
+			URL:             "s3://bucket/folder",
+		},
+		uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- service.uploadSupportData(ctx, folder, []string{"projectConfiguration", "projectContent"}, server.URL)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("S3 request did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if code := errorCode(err); code != ErrUploadCancelled {
+			t.Fatalf("error code = %q, want %q (error: %v)", code, ErrUploadCancelled, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("upload did not return promptly after cancellation")
+	}
+	for {
+		select {
+		case method := <-requests:
+			if method == http.MethodPost {
+				t.Error("sent completion notification after cancellation")
+			}
+		default:
+			return
+		}
+	}
+}
+
 func TestUploadSupportDataZipsAndUploads(t *testing.T) {
 	fake := &fakeS3{}
 	server := httptest.NewServer(fake)
 	defer server.Close()
 
 	folder := writeProject(t, map[string]string{
-		"Demo.appDef":             `{"name":"Demo"}`,
-		"config/settings.json":    `{"theme":"dark"}`,
-		"support/logs/app.log":    "log line",
-		"unrelated/notes.txt":     "not collected",
-		"project/images/icon.png": "png bytes",
-		// project/data/project.db is missing on purpose: it must be skipped, not fail the upload.
+		"Demo.appDef":                       `{"name":"Demo"}`,
+		"Demo_data/books/GEN.usfm":          "book content",
+		"Demo_data/images/nested/cover.png": "cover bytes",
+		"Other_data/books/ignored.usfm":     "unrelated project content",
+		"unrelated/notes.txt":               "not collected",
 	})
-
-	service := &UploadService{token: &UploadToken{
-		AccessKeyID:     "ASIAEXAMPLE",
-		SecretAccessKey: "secret",
-		SessionToken:    "session",
-		Expiration:      time.Now().Add(time.Hour),
-		Region:          "us-east-1",
-		URL:             "s3://bucket/folder",
-	}}
-	if err := service.uploadSupportData(folder, server.URL); err != nil {
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeFolder, err := filepath.Rel(workingDirectory, folder)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(fake.paths) != 1 {
-		t.Fatalf("expected one upload, got %d", len(fake.paths))
+	service := &UploadService{
+		token: &UploadToken{
+			AccessKeyID:     "ASIAEXAMPLE",
+			SecretAccessKey: "secret",
+			SessionToken:    "session",
+			Expiration:      time.Now().Add(time.Hour),
+			Region:          "us-east-1",
+			URL:             "s3://bucket/folder",
+		},
+		uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+	}
+	if err := service.uploadSupportData(context.Background(), relativeFolder, []string{"projectConfiguration", "projectContent"}, server.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(fake.paths) != 2 {
+		t.Fatalf("expected an S3 upload and completion notification, got %d requests", len(fake.paths))
 	}
 	if fake.methods[0] != http.MethodPut {
 		t.Errorf("expected a PUT, got %s", fake.methods[0])
+	}
+	if fake.methods[1] != http.MethodPost || fake.paths[1] != "/support-data/"+testRequestID+"/upload" {
+		t.Errorf("unexpected completion request: %s %q", fake.methods[1], fake.paths[1])
 	}
 	if !strings.HasPrefix(fake.paths[0], "/bucket/folder/Demo-") || !strings.HasSuffix(fake.paths[0], ".zip") {
 		t.Errorf("unexpected upload key %q", fake.paths[0])
@@ -110,19 +243,214 @@ func TestUploadSupportDataZipsAndUploads(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	want := []string{"Demo.appDef", "config/settings.json", "project/images/icon.png", "support/logs/app.log"}
+	want := []string{"Demo.appDef", "Demo_data/books/GEN.usfm", "Demo_data/images/nested/cover.png"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("zip entries = %v, want %v", names, want)
 	}
-	if entries["config/settings.json"] != `{"theme":"dark"}` {
-		t.Errorf("zip content for settings.json = %q", entries["config/settings.json"])
+	if entries["Demo_data/books/GEN.usfm"] != "book content" {
+		t.Errorf("zip content for GEN.usfm = %q", entries["Demo_data/books/GEN.usfm"])
+	}
+}
+
+func TestUploadSupportDataDoesNotMarkCompleteWhenS3Fails(t *testing.T) {
+	fake := &fakeS3{putStatus: http.StatusInternalServerError}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+
+	folder := writeProject(t, map[string]string{
+		"Demo.appDef":              "{}",
+		"Demo_data/books/GEN.usfm": "book content",
+	})
+	service := &UploadService{
+		token: &UploadToken{
+			AccessKeyID:     "ASIAEXAMPLE",
+			SecretAccessKey: "secret",
+			SessionToken:    "session",
+			Expiration:      time.Now().Add(time.Hour),
+			Region:          "us-east-1",
+			URL:             "s3://bucket/folder",
+		},
+		uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+	}
+
+	if err := service.uploadSupportData(context.Background(), folder, []string{"projectConfiguration", "projectContent"}, server.URL); err == nil {
+		t.Fatal("expected an error when the S3 upload fails")
+	}
+	for _, method := range fake.methods {
+		if method == http.MethodPost {
+			t.Error("sent completion notification despite the failed S3 upload")
+		}
+	}
+}
+
+func TestUploadSupportDataReportsCompletionFailure(t *testing.T) {
+	fake := &fakeS3{completionStatus: http.StatusInternalServerError}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+
+	folder := writeProject(t, map[string]string{
+		"Demo.appDef":              "{}",
+		"Demo_data/books/GEN.usfm": "book content",
+	})
+	service := &UploadService{
+		token: &UploadToken{
+			AccessKeyID:     "ASIAEXAMPLE",
+			SecretAccessKey: "secret",
+			SessionToken:    "session",
+			Expiration:      time.Now().Add(time.Hour),
+			Region:          "us-east-1",
+			URL:             "s3://bucket/folder",
+		},
+		uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+	}
+
+	err := service.uploadSupportData(context.Background(), folder, []string{"projectConfiguration", "projectContent"}, server.URL)
+	if err == nil || !strings.Contains(err.Error(), "could not mark the request complete") {
+		t.Fatalf("expected a completion error, got %v", err)
+	}
+	if len(fake.methods) != 2 || fake.methods[0] != http.MethodPut || fake.methods[1] != http.MethodPost {
+		t.Errorf("expected S3 upload followed by completion POST, got %v", fake.methods)
+	}
+}
+
+func TestUploadSupportDataRequiresProjectContent(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		emptyContentFolder bool
+		items              []string
+		wantError          string
+	}{
+		{
+			name:      "appDef only",
+			items:     []string{"projectConfiguration"},
+			wantError: "only the .appDef file",
+		},
+		{
+			name:      "missing content folder",
+			items:     []string{"projectContent"},
+			wantError: "not found",
+		},
+		{
+			name:               "empty content folder with appDef selected",
+			emptyContentFolder: true,
+			items:              []string{"projectConfiguration", "projectContent"},
+			wantError:          "contains no files",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			folder := writeProject(t, map[string]string{"Demo.appDef": "{}"})
+			if test.emptyContentFolder {
+				if err := os.MkdirAll(filepath.Join(folder, "Demo_data", "empty"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fake := &fakeS3{}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+
+			service := &UploadService{
+				token: &UploadToken{
+					AccessKeyID:     "ASIAEXAMPLE",
+					SecretAccessKey: "secret",
+					SessionToken:    "session",
+					Expiration:      time.Now().Add(time.Hour),
+					Region:          "us-east-1",
+					URL:             "s3://bucket/folder",
+				},
+				uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+			}
+			err := service.uploadSupportData(context.Background(), folder, test.items, server.URL)
+			if err == nil {
+				t.Fatal("expected an error when no support data files are available")
+			}
+			if !strings.Contains(err.Error(), test.wantError) {
+				t.Errorf("error = %q, want it to contain %q", err, test.wantError)
+			}
+			if len(fake.paths) != 0 {
+				t.Errorf("expected no upload, got %d", len(fake.paths))
+			}
+		})
+	}
+}
+
+func TestUploadSupportDataHonorsSelection(t *testing.T) {
+	fake := &fakeS3{}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+
+	folder := writeProject(t, map[string]string{
+		"Demo.appDef":              `{"name":"Demo"}`,
+		"Demo_data/books/GEN.usfm": "book content",
+	})
+	service := &UploadService{
+		token: &UploadToken{
+			AccessKeyID:     "ASIAEXAMPLE",
+			SecretAccessKey: "secret",
+			SessionToken:    "session",
+			Expiration:      time.Now().Add(time.Hour),
+			Region:          "us-east-1",
+			URL:             "s3://bucket/folder",
+		},
+		uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+	}
+
+	if err := service.uploadSupportData(context.Background(), folder, []string{"projectContent"}, server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.bodies) != 2 {
+		t.Fatalf("expected an S3 upload and completion notification, got %d requests", len(fake.bodies))
+	}
+	entries := zipEntries(t, fake.bodies[0])
+	if _, ok := entries["Demo.appDef"]; ok {
+		t.Error("zip contains Demo.appDef even though projectConfiguration was not selected")
+	}
+	if entries["Demo_data/books/GEN.usfm"] != "book content" {
+		t.Errorf("zip content for GEN.usfm = %q", entries["Demo_data/books/GEN.usfm"])
+	}
+}
+
+func TestUploadSupportDataRejectsInvalidSelection(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		items []string
+	}{
+		{name: "empty selection"},
+		{name: "unknown selection", items: []string{"unknownItem"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := &fakeS3{}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+
+			folder := writeProject(t, map[string]string{
+				"Demo.appDef":              "{}",
+				"Demo_data/books/GEN.usfm": "book content",
+			})
+			service := &UploadService{token: &UploadToken{
+				AccessKeyID:     "ASIAEXAMPLE",
+				SecretAccessKey: "secret",
+				SessionToken:    "session",
+				Expiration:      time.Now().Add(time.Hour),
+				Region:          "us-east-1",
+				URL:             "s3://bucket/folder",
+			}}
+			if err := service.uploadSupportData(context.Background(), folder, test.items, server.URL); err == nil {
+				t.Fatal("expected an error for an invalid selection")
+			}
+			if len(fake.paths) != 0 {
+				t.Errorf("expected no upload, got %d", len(fake.paths))
+			}
+		})
 	}
 }
 
 func TestUploadSupportDataRequiresAccess(t *testing.T) {
-	folder := writeProject(t, map[string]string{"Demo.appDef": "{}"})
+	folder := writeProject(t, map[string]string{
+		"Demo.appDef":              "{}",
+		"Demo_data/books/GEN.usfm": "book content",
+	})
 	service := &UploadService{}
-	if err := service.UploadSupportData(folder); err == nil {
+	if err := service.UploadSupportData(context.Background(), folder, []string{"projectConfiguration"}); err == nil {
 		t.Error("expected an error when no upload access was granted")
 	}
 }
@@ -133,8 +461,47 @@ func TestUploadSupportDataRejectsExpiredToken(t *testing.T) {
 		Expiration: time.Now().Add(-time.Minute),
 		URL:        "s3://bucket/folder",
 	}}
-	if err := service.UploadSupportData(folder); err == nil {
+	err := service.UploadSupportData(context.Background(), folder, []string{"projectConfiguration"})
+	if err == nil {
 		t.Error("expected an error for an expired token")
+	} else if code := errorCode(err); code != ErrUploadTokenExpired {
+		t.Errorf("error code = %q, want %q", code, ErrUploadTokenExpired)
+	}
+}
+
+func TestUploadSupportDataReportsExpiredTokenDuringUpload(t *testing.T) {
+	for _, code := range []string{"ExpiredToken", "ExpiredTokenException"} {
+		t.Run(code, func(t *testing.T) {
+			fake := &fakeS3{putErrorCode: code}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+
+			folder := writeProject(t, map[string]string{
+				"Demo.appDef":              "{}",
+				"Demo_data/books/GEN.usfm": "book content",
+			})
+			service := &UploadService{
+				token: &UploadToken{
+					AccessKeyID:     "ASIAEXAMPLE",
+					SecretAccessKey: "secret",
+					SessionToken:    "session",
+					Expiration:      time.Now().Add(time.Hour),
+					Region:          "us-east-1",
+					URL:             "s3://bucket/folder",
+				},
+				uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+			}
+
+			err := service.uploadSupportData(context.Background(), folder, []string{"projectConfiguration", "projectContent"}, server.URL)
+			if code := errorCode(err); code != ErrUploadTokenExpired {
+				t.Fatalf("error code = %q, want %q (error: %v)", code, ErrUploadTokenExpired, err)
+			}
+			for _, method := range fake.methods {
+				if method == http.MethodPost {
+					t.Error("sent completion notification despite the expired token")
+				}
+			}
+		})
 	}
 }
 
@@ -144,7 +511,7 @@ func TestUploadSupportDataNeedsAppDef(t *testing.T) {
 		Expiration: time.Now().Add(time.Hour),
 		URL:        "s3://bucket/folder",
 	}}
-	if err := service.UploadSupportData(folder); err == nil {
+	if err := service.UploadSupportData(context.Background(), folder, []string{"projectConfiguration"}); err == nil {
 		t.Error("expected an error when the project has no .appDef file")
 	}
 }

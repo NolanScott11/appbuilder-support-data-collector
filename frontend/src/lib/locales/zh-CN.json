@@ -75,6 +75,8 @@
   "access_unreachable": "无法连接到支持系统。请检查网络连接后重试。",
   "access_denied": "支持系统未授予上传访问权限。可能已完成上传，或链接有误。",
   "access_invalid_token": "支持系统发送的上传访问权限无效。请重试。",
+  "upload_token_expired": "您的上传访问权限已过期。请重新获取权限，然后重试上传。",
+  "upload_cancelled": "上传已取消。",
   "upload_location_aria": "上传位置",
   "uploading_support_data": "正在上传支持数据",
   "upload_wait": "应用项目数据上传期间请稍候",

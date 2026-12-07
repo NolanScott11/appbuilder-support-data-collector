@@ -52,6 +52,29 @@ func TestGetProjectInfo(t *testing.T) {
 	}
 }
 
+func TestGetProjectInfoWithPatternCharactersInFolder(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "Demo [v2]")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "Demo.appDef"), []byte("<app-definition/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(folder, "Demo_data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := (&ProjectService{}).GetProjectInfo(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Name != "Demo" || info.AppDefFileName != "Demo.appDef" || info.ContentFolderName != "Demo_data" {
+		t.Errorf("GetProjectInfo() = (%q, %q, %q), want (%q, %q, %q)",
+			info.Name, info.AppDefFileName, info.ContentFolderName,
+			"Demo", "Demo.appDef", "Demo_data")
+	}
+}
+
 func TestGetProjectInfoDoesNotUseUnrelatedContentFolder(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "test")
 	if err := os.Mkdir(folder, 0o755); err != nil {

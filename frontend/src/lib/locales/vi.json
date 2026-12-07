@@ -75,6 +75,8 @@
   "access_unreachable": "Không thể kết nối với hệ thống hỗ trợ. Hãy kiểm tra kết nối internet và thử lại.",
   "access_denied": "Hệ thống hỗ trợ không cấp quyền tải lên. Có thể việc tải lên đã hoàn tất hoặc liên kết không đúng.",
   "access_invalid_token": "Hệ thống hỗ trợ đã gửi quyền tải lên không hợp lệ. Vui lòng thử lại.",
+  "upload_token_expired": "Quyền tải lên của bạn đã hết hạn. Hãy lấy lại quyền truy cập rồi thử tải lên lại.",
+  "upload_cancelled": "Đã hủy tải lên.",
   "upload_location_aria": "Vị trí tải lên",
   "uploading_support_data": "Đang tải dữ liệu hỗ trợ lên",
   "upload_wait": "Vui lòng chờ trong khi dữ liệu dự án ứng dụng được tải lên",

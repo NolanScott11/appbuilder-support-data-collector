@@ -51,13 +51,16 @@ func TestGetUploadAccess(t *testing.T) {
 		if service.token == nil || service.token.SecretAccessKey != "secret" {
 			t.Errorf("%q: the upload token was not kept for the upload", input)
 		}
+		if want := server.URL + "/support-data/" + testRequestID + "/upload"; service.uploadCompleteURL != want {
+			t.Errorf("%q: completion URL = %q, want %q", input, service.uploadCompleteURL, want)
+		}
 	}
 
 	if code := errorCode(service.GetUploadAccess(server.URL + "/support-data/unknown")); code != ErrAccessDenied {
 		t.Errorf("unknown request: got code %q, want %q", code, ErrAccessDenied)
 	}
-	if service.token != nil {
-		t.Error("a failed call must not leave the old token behind")
+	if service.token != nil || service.uploadCompleteURL != "" {
+		t.Error("a failed call must not leave the old token or completion URL behind")
 	}
 }
 
