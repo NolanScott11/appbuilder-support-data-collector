@@ -13,7 +13,7 @@
   let granted = $derived(upload.accessGrantedFor !== "" && upload.accessGrantedFor === upload.uploadUrl.trim());
 
   export function canNext(): boolean {
-    return granted;
+    return granted && selectedItems.length > 0;
   }
 
   export function canBack(): boolean {
