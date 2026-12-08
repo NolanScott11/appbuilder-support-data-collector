@@ -31,6 +31,12 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 // uploadTimeout limits how long the upload of a support data zip may take.
 const uploadTimeout = time.Hour
 
+const (
+	uploadCompletionTimeout        = 30 * time.Second
+	uploadCompletionAttemptTimeout = 10 * time.Second
+	uploadCompletionAttempts       = 3
+)
+
 // Error codes returned to the frontend for upload access and upload failures.
 const (
 	ErrInvalidURL         = "invalid_url"
@@ -216,10 +222,9 @@ func (s *UploadService) uploadSupportData(ctx context.Context, folder string, it
 	if err := uploadToS3(uploadCtx, token, endpoint, bucket, path.Join(prefix, name), zipFile); err != nil {
 		return err
 	}
-	if err := markUploadComplete(uploadCtx, uploadCompleteURL); err != nil {
-		if errors.Is(err, context.Canceled) || uploadCtx.Err() != nil {
-			return uploadContextError(uploadCtx, err)
-		}
+	completionCtx, cancelCompletion := context.WithTimeout(context.WithoutCancel(uploadCtx), uploadCompletionTimeout)
+	defer cancelCompletion()
+	if err := markUploadCompleteWithRetry(completionCtx, uploadCompleteURL); err != nil {
 		return fmt.Errorf("support data was uploaded to S3, but could not mark the request complete: %w", err)
 	}
 	return nil
@@ -255,8 +260,32 @@ func markUploadComplete(ctx context.Context, endpoint string) error {
 	return nil
 }
 
-// findProjectFiles returns selected files relative to the project folder. It errors if only the
-// .appDef file is available, or if selected project content is missing or contains no regular files.
+func markUploadCompleteWithRetry(ctx context.Context, endpoint string) error {
+	var lastErr error
+	for attempt := 0; attempt < uploadCompletionAttempts; attempt++ {
+		attemptCtx, cancel := context.WithTimeout(ctx, uploadCompletionAttemptTimeout)
+		lastErr = markUploadComplete(attemptCtx, endpoint)
+		cancel()
+		if lastErr == nil {
+			return nil
+		}
+		if attempt == uploadCompletionAttempts-1 {
+			break
+		}
+
+		timer := time.NewTimer(time.Duration(attempt+1) * 250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return lastErr
+		case <-timer.C:
+		}
+	}
+	return lastErr
+}
+
+// findProjectFiles returns selected files relative to the project folder. It errors if selected
+// project content is missing or contains no regular files.
 func findProjectFiles(ctx context.Context, folder string, items []string) (string, []string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
@@ -321,11 +350,8 @@ func findProjectFiles(ctx context.Context, folder string, items []string) (strin
 			return "", nil, err
 		}
 	}
-	if !hasContentFiles {
-		if contentSelected {
-			return "", nil, fmt.Errorf("project content folder %q contains no files", project.ContentFolderName)
-		}
-		return "", nil, errors.New("upload would contain only the .appDef file")
+	if contentSelected && !hasContentFiles {
+		return "", nil, fmt.Errorf("project content folder %q contains no files", project.ContentFolderName)
 	}
 	return project.Name, files, nil
 }

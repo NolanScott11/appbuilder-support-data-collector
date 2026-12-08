@@ -308,8 +308,63 @@ func TestUploadSupportDataReportsCompletionFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "could not mark the request complete") {
 		t.Fatalf("expected a completion error, got %v", err)
 	}
-	if len(fake.methods) != 2 || fake.methods[0] != http.MethodPut || fake.methods[1] != http.MethodPost {
-		t.Errorf("expected S3 upload followed by completion POST, got %v", fake.methods)
+	if len(fake.methods) != uploadCompletionAttempts+1 || fake.methods[0] != http.MethodPut {
+		t.Fatalf("expected an S3 upload followed by %d completion attempts, got %v", uploadCompletionAttempts, fake.methods)
+	}
+	for _, method := range fake.methods[1:] {
+		if method != http.MethodPost {
+			t.Errorf("expected only completion POSTs after S3 upload, got %v", fake.methods)
+		}
+	}
+}
+
+func TestUploadSupportDataRetriesCompletionAfterCancellation(t *testing.T) {
+	var mu sync.Mutex
+	completionAttempts := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			completionAttempts++
+			attempt := completionAttempts
+			mu.Unlock()
+			if attempt == 1 {
+				cancel()
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	folder := writeProject(t, map[string]string{
+		"Demo.appDef":              "{}",
+		"Demo_data/books/GEN.usfm": "book content",
+	})
+	service := &UploadService{
+		token: &UploadToken{
+			AccessKeyID:     "ASIAEXAMPLE",
+			SecretAccessKey: "secret",
+			SessionToken:    "session",
+			Expiration:      time.Now().Add(time.Hour),
+			Region:          "us-east-1",
+			URL:             "s3://bucket/folder",
+		},
+		uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+	}
+
+	if err := service.uploadSupportData(ctx, folder, []string{"projectConfiguration"}, server.URL); err != nil {
+		t.Fatalf("upload failed after completion retry: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if completionAttempts != 2 {
+		t.Errorf("completion attempts = %d, want 2", completionAttempts)
 	}
 }
 
@@ -320,11 +375,6 @@ func TestUploadSupportDataRequiresProjectContent(t *testing.T) {
 		items              []string
 		wantError          string
 	}{
-		{
-			name:      "appDef only",
-			items:     []string{"projectConfiguration"},
-			wantError: "only the .appDef file",
-		},
 		{
 			name:      "missing content folder",
 			items:     []string{"projectContent"},
@@ -370,6 +420,38 @@ func TestUploadSupportDataRequiresProjectContent(t *testing.T) {
 				t.Errorf("expected no upload, got %d", len(fake.paths))
 			}
 		})
+	}
+}
+
+func TestUploadSupportDataAllowsConfigurationOnly(t *testing.T) {
+	fake := &fakeS3{}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+
+	folder := writeProject(t, map[string]string{
+		"Demo.appDef": `{"name":"Demo"}`,
+	})
+	service := &UploadService{
+		token: &UploadToken{
+			AccessKeyID:     "ASIAEXAMPLE",
+			SecretAccessKey: "secret",
+			SessionToken:    "session",
+			Expiration:      time.Now().Add(time.Hour),
+			Region:          "us-east-1",
+			URL:             "s3://bucket/folder",
+		},
+		uploadCompleteURL: server.URL + "/support-data/" + testRequestID + "/upload",
+	}
+
+	if err := service.uploadSupportData(context.Background(), folder, []string{"projectConfiguration"}, server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.bodies) != 2 {
+		t.Fatalf("expected an S3 upload and completion notification, got %d requests", len(fake.bodies))
+	}
+	entries := zipEntries(t, fake.bodies[0])
+	if len(entries) != 1 || entries["Demo.appDef"] != `{"name":"Demo"}` {
+		t.Errorf("configuration-only zip entries = %v, want only Demo.appDef", entries)
 	}
 }
 

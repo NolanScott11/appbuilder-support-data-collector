@@ -45,9 +45,14 @@ func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 		return ProjectInfo{}, err
 	}
 	appDefFileName := ""
+	var appDefInfo fs.FileInfo
 	for _, entry := range entries {
 		if entry.Type().IsRegular() && strings.EqualFold(filepath.Ext(entry.Name()), ".appDef") {
 			appDefFileName = entry.Name()
+			appDefInfo, err = entry.Info()
+			if err != nil {
+				return ProjectInfo{}, err
+			}
 			break
 		}
 	}
@@ -55,15 +60,7 @@ func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 		return ProjectInfo{}, errors.New("no .appDef file found in " + folder)
 	}
 
-	appDefPath := filepath.Join(folder, appDefFileName)
 	name := strings.TrimSuffix(appDefFileName, filepath.Ext(appDefFileName))
-	appDef, err := os.Stat(appDefPath)
-	if err != nil {
-		return ProjectInfo{}, err
-	}
-	if !appDef.Mode().IsRegular() {
-		return ProjectInfo{}, errors.New("project definition is not a file: " + appDefPath)
-	}
 
 	contentFolderName := ""
 	contentFolderPath := filepath.Join(folder, name+"_data")
@@ -97,7 +94,7 @@ func (p *ProjectService) GetProjectInfo(folder string) (ProjectInfo, error) {
 		AppDefFileName:    appDefFileName,
 		ContentFolderName: contentFolderName,
 		Folder:            folder,
-		LastModified:      appDef.ModTime().UnixMilli(),
+		LastModified:      appDefInfo.ModTime().UnixMilli(),
 		FolderSize:        size,
 	}, nil
 }
